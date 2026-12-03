@@ -306,7 +306,8 @@ minor below 1.0) does not move the lockfile: a session raises the range, bottom-
    in the manifests and catalogs, which changes what the dependent publishes.
 3. **The dependent's `ci.yml`** has a `lockfile` job calling `merge-lockfile.yml` (snippet in its
    header). On that pull request it checks it is still the App's lockfile-only pull request, waits
-   for every other check on its head commit, posts the gate record and squash-merges with the App's
+   for every other check on its head commit (except the `dependabot` app's check run, which
+   validates `.github/dependabot.yml` and can stay queued forever), posts the gate record and squash-merges with the App's
    token, so CI also runs on `main` afterwards (`lockfile-pr.mjs merge`). A failing check leaves the
    pull request open with a comment: the dependent does not work with the new versions as they are,
    and a session takes it from there. This is the merge gate for lockfile-only pull requests (root's

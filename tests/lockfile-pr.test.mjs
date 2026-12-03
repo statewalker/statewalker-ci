@@ -193,7 +193,7 @@ const pull = (over = {}) => ({
   labels: [{ name: LABEL }],
   ...over,
 });
-const checkRun = (id, name, status, conclusion = null) => ({ id, name, status, conclusion });
+const checkRun = (id, name, status, conclusion = null, app = "github-actions") => ({ id, name, status, conclusion, app: { slug: app } });
 
 function mergeRoutes({ pr = pull(), files = [{ filename: "pnpm-lock.yaml" }], checks = [[checkRun(1, "ci / ci", "completed", "success")]], statuses = [] } = {}) {
   let poll = 0;
@@ -263,6 +263,41 @@ test("merge: a failed check leaves the pull request open with a comment", async 
     assert.equal(r.code, 1, r.out);
     assert.ok(!api.writes().some((q) => q.method === "PUT"));
     assert.match(api.writes()[0].json.body, /checks failed: ci \/ ci \(failure\)/);
+  } finally {
+    await api.close();
+  }
+});
+
+// GitHub creates a `dependabot` check run (`.github/dependabot.yml`) on some commits and never
+// starts it (statewalker/statewalker-root#276): it checks Dependabot's configuration, not the change.
+for (const [name, dependabot] of [
+  ["queued (never started)", checkRun(4, ".github/dependabot.yml", "queued", null, "dependabot")],
+  ["failed", checkRun(4, ".github/dependabot.yml", "completed", "failure", "dependabot")],
+]) {
+  test(`merge: a ${name} Dependabot check run is ignored`, async () => {
+    const api = await fakeGitHub(mergeRoutes({ checks: [[checkRun(1, "ci / ci", "completed", "success"), dependabot]] }));
+    try {
+      const r = await run(SCRIPT, mergeArgs, { cwd: repoRoot, env: runEnv(api) });
+      assert.equal(r.code, 0, r.out);
+      assert.doesNotMatch(r.out, /waiting for/);
+      const writes = api.writes();
+      assert.deepEqual(writes.map((q) => `${q.method} ${q.path}`), [`POST ${BASE}/issues/7/comments`, `PUT ${BASE}/pulls/7/merge`]);
+      assert.match(writes[0].json.body, /lockfile-gate: sha=a{40} checks=1 /);
+    } finally {
+      await api.close();
+    }
+  });
+}
+
+test("merge: a failed check from another app still blocks the merge", async () => {
+  const api = await fakeGitHub(
+    mergeRoutes({ checks: [[checkRun(1, "ci / ci", "completed", "success"), checkRun(5, "codecov", "completed", "failure", "codecov")]] }),
+  );
+  try {
+    const r = await run(SCRIPT, mergeArgs, { cwd: repoRoot, env: runEnv(api) });
+    assert.equal(r.code, 1, r.out);
+    assert.ok(!api.writes().some((q) => q.method === "PUT"));
+    assert.match(api.writes()[0].json.body, /checks failed: codecov \(failure\)/);
   } finally {
     await api.close();
   }
