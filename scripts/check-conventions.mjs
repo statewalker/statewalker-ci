@@ -7,12 +7,15 @@
 //   - every `catalog:` reference has an entry in its catalog;
 //   - nothing reaches outside the repository (`link:`, `file:`, or `workspace:` to a package that
 //     is not in this workspace).
+// And the changesets configuration: a repository using Biome sets `"format": false` in
+// `.changeset/config.json` (scripts/lib/changesets.mjs).
+import { changesetConfigProblems } from "./lib/changesets.mjs";
 import { DEPENDENCY_FIELDS, readCatalogs, report, workspacePackages } from "./lib/workspace.mjs";
 
 const pkgs = workspacePackages();
 const local = new Set(pkgs.map((p) => p.name));
 const catalogs = readCatalogs();
-const problems = [];
+const problems = changesetConfigProblems();
 
 for (const pkg of pkgs) {
   for (const field of DEPENDENCY_FIELDS) {
