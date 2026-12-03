@@ -13,7 +13,7 @@ const fixture = path.join(repoRoot, "fixtures", "release-changesets", "publish-c
 const published = path.join(fixture, "published", "@fixture", "a");
 
 /** Run the script (--dry-run) with npm's latest @fixture/a 1.0.0 published with `exports`. */
-async function run(t, exports) {
+async function run(t, exports, served = {}) {
   const manifest = { ...JSON.parse(fs.readFileSync(path.join(published, "package.json"), "utf8")), exports };
   const server = http.createServer((_req, res) => {
     res.setHeader("content-type", "application/json");
@@ -24,13 +24,14 @@ async function run(t, exports) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "release-changesets-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const state = path.join(dir, "registry.json");
-  fs.writeFileSync(state, JSON.stringify({ "@fixture/a": { latest: "1.0.0", versions: { "1.0.0": published } } }));
+  fs.writeFileSync(state, JSON.stringify({ "@fixture/a": { latest: "1.0.0", versions: { "1.0.0": published }, ...served } }));
   const child = spawn(process.execPath, [path.join(repoRoot, "scripts", "release-changesets.mjs"), "--dry-run"], {
     cwd: fixture,
     env: {
       ...process.env,
       NPM_REGISTRY: `http://127.0.0.1:${server.address().port}`,
       FAKE_NPM: state,
+      RELEASE_NPM_RETRY_SECONDS: "0",
       PATH: `${path.join(repoRoot, "tests", "fake-npm")}${path.delimiter}${process.env.PATH}`,
     },
   });
@@ -52,4 +53,21 @@ test("publishConfig.exports that differ from npm's latest are reported as change
   const r = await run(t, { ".": { types: "./dist/index.d.ts", default: "./dist/old.js" } });
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /@fixture\/a: patch\n\s+exports changed/);
+});
+
+const EXPORTS = { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } };
+
+test("a tarball npm does not serve yet (ETARGET, E404) is packed again until it is served", async (t) => {
+  for (const served of [{ notarget: { "1.0.0": 3 } }, { missing: { "1.0.0": 2 } }]) {
+    const r = await run(t, EXPORTS, served);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /does not serve the tarball yet; retrying/);
+    assert.match(r.out, /Nothing to release/);
+  }
+});
+
+test("a tarball npm never serves still fails the run after the retries", async (t) => {
+  const r = await run(t, EXPORTS, { notarget: { "1.0.0": -1 } });
+  assert.notEqual(r.code, 0, r.out);
+  assert.match(r.out, /ETARGET/);
 });

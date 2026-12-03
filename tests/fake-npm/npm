@@ -5,6 +5,7 @@
 //   { "<name>": { "latest": "1.1.0",
 //                 "versions": { "1.0.0": "<package dir>", "1.1.0": "<package dir>" },
 //                 "missing": { "1.1.0": 2 },          // 404s before the tarball is served; -1: never
+//                 "notarget": { "1.1.0": 2 },         // the same, answered as ETARGET
 //                 "error": { "1.1.0": "EACCES" } } }  // any other failure of `npm pack`
 //
 //   npm view <name>@latest version --json      → "<latest>"
@@ -50,6 +51,13 @@ if (args[0] === "view") {
     if (left > 0) pkg.missing[version] = left - 1;
     fs.writeFileSync(process.env.FAKE_NPM, JSON.stringify(registry));
     notFound(`${name}/-/${name.split("/").pop()}-${version}.tgz`);
+  }
+  const noTarget = pkg.notarget?.[version] ?? 0;
+  if (noTarget !== 0) {
+    if (noTarget > 0) pkg.notarget[version] = noTarget - 1;
+    fs.writeFileSync(process.env.FAKE_NPM, JSON.stringify(registry));
+    process.stderr.write(`npm error code ETARGET\nnpm error notarget No matching version found for ${name}@${version}.\n`);
+    process.exit(1);
   }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fake-npm-"));
   fs.cpSync(pkg.versions[version], path.join(tmp, "package"), { recursive: true });
