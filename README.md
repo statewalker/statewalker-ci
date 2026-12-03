@@ -33,7 +33,10 @@ the sections below.
 1. `pnpm install --frozen-lockfile`
 2. **Dependency references** (`scripts/check-conventions.mjs`): workspace packages as `workspace:^`;
    everything else through the catalog (`catalog:`, a named catalog, `catalog:peers` for peers),
-   with an entry in that catalog; nothing reaching outside the repository (`link:`, `file:`).
+   with an entry in that catalog; nothing reaching outside the repository (`link:`, `file:`). A
+   repository with Biome (`biome.json`/`biome.jsonc`) and changesets sets `"format": false` in
+   `.changeset/config.json`: changesets 3.1 otherwise formats the changelogs with
+   `pnpm exec @biomejs/biome format`, which fails, and the `version` job versions nothing.
 3. `lint:check`, `format:check`, `build`, `typecheck`, then the tests. Root scripts a repository does
    not define are skipped, unless it switched on the required baseline (next section).
 4. On the built packages:
