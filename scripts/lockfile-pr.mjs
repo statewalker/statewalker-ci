@@ -36,6 +36,10 @@ import { rest } from "./lib/rest.mjs";
 const LOCKFILE = "pnpm-lock.yaml";
 const TITLE = "chore: update @statewalker dependencies (lockfile only)";
 const OK = new Set(["success", "skipped", "neutral"]);
+// Check runs from these apps are not waited for nor counted: `dependabot` validates
+// `.github/dependabot.yml`, not the change, and GitHub can create its run and never start it
+// (statewalker/statewalker-root#276).
+const IGNORED_APPS = new Set(["dependabot"]);
 
 const [command, ...rest_] = process.argv.slice(2);
 const { values: args } = parseArgs({
@@ -178,7 +182,9 @@ async function merge() {
   const poll = Number(process.env.LOCKFILE_POLL_SECONDS ?? 20);
   let passed;
   for (;;) {
-    const runs = (await checks.pages(`/repos/${repo}/commits/${args.sha}/check-runs`, "check_runs")).filter((c) => c.id !== self);
+    const runs = (await checks.pages(`/repos/${repo}/commits/${args.sha}/check-runs`, "check_runs")).filter(
+      (c) => c.id !== self && !IGNORED_APPS.has(c.app?.slug),
+    );
     const status = await checks.call("GET", `/repos/${repo}/commits/${args.sha}/status`);
     const failed = [
       ...runs.filter((c) => c.status === "completed" && !OK.has(c.conclusion)).map((c) => `${c.name} (${c.conclusion})`),
