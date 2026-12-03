@@ -85,6 +85,27 @@ function pack(args, cwd, dest) {
   return path.join(dest, tgz);
 }
 
+// npm names a just-published version `latest` minutes before it serves its tarball: `npm pack`
+// then fails with E404 or ETARGET (statewalker/statewalker-ci#18). Such a pack is tried again,
+// NPM_ATTEMPTS times in all, NPM_RETRY_SECONDS apart (RELEASE_NPM_RETRY_SECONDS, default 30).
+const NPM_ATTEMPTS = 8;
+const NPM_RETRY_SECONDS = Number(process.env.RELEASE_NPM_RETRY_SECONDS ?? 30);
+const sleep = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+const notServedYet = (err) => /E404|ETARGET|404 Not Found|No matching version found/.test(String(err.stderr ?? err));
+
+/** Fetch `name@version` from npm into `dest`, waiting for a just-published tarball; the .tgz path. */
+function packPublished(name, version, dest) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return pack(["npm", "pack", `${name}@${version}`, "--pack-destination", dest, "--registry", registry], dest, dest);
+    } catch (err) {
+      if (!notServedYet(err) || attempt >= NPM_ATTEMPTS) throw err;
+      console.log(`${name}@${version}: npm does not serve the tarball yet; retrying in ${NPM_RETRY_SECONDS}s`);
+      sleep(NPM_RETRY_SECONDS);
+    }
+  }
+}
+
 /** Packages named in pending changesets: { name: bump }. */
 function pendingChangesets(root) {
   const dir = path.join(root, ".changeset");
@@ -177,10 +198,7 @@ try {
     fs.mkdirSync(here);
     fs.mkdirSync(there);
     const mine = tarballFiles(pack(["pnpm", "pack", "--pack-destination", here], pkg.path, here), here);
-    const theirs = tarballFiles(
-      pack(["npm", "pack", `${pkg.name}@${pkg.version}`, "--pack-destination", there, "--registry", registry], there, there),
-      there,
-    );
+    const theirs = tarballFiles(packPublished(pkg.name, pkg.version, there), there);
     const changed = [...new Set([...Object.keys(mine), ...Object.keys(theirs)])]
       .filter((f) => mine[f] !== theirs[f])
       .sort();
