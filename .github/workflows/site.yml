@@ -234,18 +234,31 @@ jobs:
       RCLONE_CONFIG_SITES_SECRET_ACCESS_KEY: ${{ secrets.SITES_S3_SECRET_ACCESS_KEY }}
       RCLONE_CONFIG_SITES_FORCE_PATH_STYLE: "true"
     steps:
+      # A repository whose environment has no keys yet gets a warning, not a red check: the build
+      # and its checks still ran.
+      - name: Keys
+        id: keys
+        run: |
+          if [ -z "$RCLONE_CONFIG_SITES_ACCESS_KEY_ID" ] || [ -z "$RCLONE_CONFIG_SITES_SECRET_ACCESS_KEY" ]; then
+            echo "::warning::no SITES_S3_* secrets in this environment; $TARGET of $DOMAIN skipped"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: rclone
+        if: steps.keys.outputs.ok == 'true'
         run: |
           curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
           rclone version | head -1
 
       - name: Remove the preview
-        if: needs.build.outputs.target == 'remove'
+        if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target == 'remove'
         run: |
           rclone purge "sites:$BUCKET/$DOMAIN/" || echo "nothing at $DOMAIN"
           echo "removed https://$DOMAIN/"
 
-      - if: needs.build.outputs.target != 'remove'
+      - if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target != 'remove'
         uses: actions/download-artifact@v7
         with:
           name: site
@@ -255,7 +268,7 @@ jobs:
       # removal of files the new build no longer has. A published page never names a file that is
       # not there yet. The trailing slash names the prefix as a folder (see publish-site.yml).
       - name: Publish
-        if: needs.build.outputs.target != 'remove'
+        if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target != 'remove'
         run: |
           set -euo pipefail
           target="sites:$BUCKET/$DOMAIN/"
@@ -265,7 +278,7 @@ jobs:
           echo "published https://$DOMAIN/"
 
       - name: Check the site answers
-        if: needs.build.outputs.target != 'remove'
+        if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target != 'remove'
         run: |
           for _ in $(seq 1 10); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "https://$DOMAIN/" || true)
