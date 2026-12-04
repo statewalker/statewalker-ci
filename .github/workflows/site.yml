@@ -109,22 +109,22 @@ jobs:
           host='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
           printf '%s' "$DOMAIN" | grep -Eq "$host" || { echo "not a host name: $DOMAIN"; exit 1; }
           printf '%s' "$NAME" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$' || { echo "not a name: $NAME"; exit 1; }
-          target=none domain=
+          target=none host=
           case "$EVENT" in
             # A schedule always runs the default branch, and its payload has no repository
             # (so no default_branch to compare with).
-            schedule) target=publish domain=$DOMAIN ;;
+            schedule) target=publish host=$DOMAIN ;;
             push|workflow_dispatch)
-              if [ "$REF" = "$DEFAULT_REF" ]; then target=publish domain=$DOMAIN; fi ;;
+              if [ "$REF" = "$DEFAULT_REF" ]; then target=publish host=$DOMAIN; fi ;;
             pull_request)
               if [ "$HEAD_REPO" = "$REPO" ]; then
-                domain="pr-$PR-$NAME.httpeers.net"
+                host="pr-$PR-$NAME.httpeers.net"
                 if [ "$ACTION" = closed ]; then target=remove; else target=preview; fi
               fi ;;
           esac
-          echo "target=$target domain=$domain"
+          echo "target=$target host=$host"
           echo "target=$target" >> "$GITHUB_OUTPUT"
-          echo "domain=$domain" >> "$GITHUB_OUTPUT"
+          echo "domain=$host" >> "$GITHUB_OUTPUT"
 
       - if: steps.target.outputs.target != 'remove'
         uses: actions/checkout@v7
@@ -198,8 +198,11 @@ jobs:
       - name: Build
         if: steps.target.outputs.target != 'remove'
         env:
-          PREVIEW: ${{ steps.target.outputs.target == 'preview' && '--preview' || '' }}
-        run: $SITE_GENERATOR build . --out "$RUNNER_TEMP/site" --source "root=$PWD/.site-sources/root" $PREVIEW
+          PREVIEW: ${{ steps.target.outputs.target == 'preview' }}
+        run: |
+          flags=()
+          if [ "$PREVIEW" = true ]; then flags+=(--preview); fi
+          $SITE_GENERATOR build . --out "$RUNNER_TEMP/site" --source "root=$PWD/.site-sources/root" "${flags[@]}"
 
       - name: Runtime checks
         if: steps.target.outputs.target != 'remove'
