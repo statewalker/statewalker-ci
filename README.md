@@ -282,6 +282,22 @@ jobs:
   a site without an `index.html` at its root needs a `.site/config.json` that serves something
   there.
 
+## Documentation sites (`site.yml`)
+
+`site.yml` builds a project's `site/` folder with the statewalker site kit, checks it (static
+checks, then every page in Chromium) and publishes it: to `domain` from the default branch (push,
+the weekly schedule, a manual run), to `pr-<number>-<preview-name>.httpeers.net` with `--preview`
+from a pull request of the same repository, which loses its preview when closed. The snippet is in
+the workflow's header.
+
+- The site's code runs only in the build job, which holds no key; the publishing job copies the
+  checked build (an artifact) and runs nothing of the project. A failing build publishes nothing.
+- Keys are GitHub environment secrets, `SITES_S3_ACCESS_KEY_ID` and `SITES_S3_SECRET_ACCESS_KEY`:
+  in `site-publish` (deployment branches: the default branch only) and `site-preview` (a key that
+  can write `pr-*` prefixes only). Pull requests from forks are built and checked, never published.
+- `kit-ref` builds with the kit from `statewalker/statewalker-knowledge` sources until its packages
+  are on npm; then `kit-version` (an npm range) picks them.
+
 ## Dependents update themselves after a publish
 
 When a repository publishes, every repository depending on what it published moves its lockfile to
