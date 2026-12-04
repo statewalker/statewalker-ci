@@ -1,0 +1,292 @@
+name: Site
+
+# Builds a project's documentation site with the statewalker site kit and publishes it on
+# httpeers.net (ADR statewalker-root docs: subjects/sites/adr/2026-12-04-per-project-site-deploys).
+# A project with a `site/` folder calls it from its own .github/workflows/site.yml:
+#
+#   on:
+#     push: { branches: [main] }
+#     pull_request: { types: [opened, synchronize, reopened, closed] }
+#     schedule: [{ cron: "17 5 * * 1" }]
+#     workflow_dispatch:
+#   jobs:
+#     site:
+#       uses: statewalker/statewalker-ci/.github/workflows/site.yml@main
+#       with:
+#         domain: cellb.dev
+#         preview-name: cellb
+#
+# What happens, by event:
+# - a push to the default branch, the weekly schedule or a manual run on it: build, check, publish
+#   to `domain` (GitHub environment `site-publish`, which only the default branch may use);
+# - a pull request from this repository: build with `--preview` (noindex, no statistics), check,
+#   publish to `pr-<number>-<preview-name>.httpeers.net` (environment `site-preview`); a pull
+#   request from a fork is built and checked only, since it gets no keys;
+# - a pull request closed: its preview is removed;
+# - anything else (another branch): build and check only.
+#
+# The site's code (live cells, demos, the project's own packages) runs only in the `build` job,
+# which holds no key. The publishing job checks nothing out and runs nothing of the project: it
+# copies the checked build, an artifact, into the `sites` bucket. A build or a check that fails
+# publishes nothing, so the published site stays the last good one.
+#
+# Keys: environment secrets `SITES_S3_ACCESS_KEY_ID` and `SITES_S3_SECRET_ACCESS_KEY` in
+# `site-publish` (write to the `sites` bucket under `<domain>/`) and in `site-preview` (write under
+# `pr-*` only).
+
+on:
+  workflow_call:
+    inputs:
+      domain:
+        description: The published site's host name, e.g. cellb.dev or webrun.httpeers.net.
+        type: string
+        required: true
+      preview-name:
+        description: The name in a pull request's preview host, pr-<number>-<preview-name>.httpeers.net.
+        type: string
+        required: true
+      kit-version:
+        description: >-
+          The npm range of @statewalker/site-generator and @statewalker/site-checks to build with,
+          e.g. ^1. Ignored when `kit-ref` is set.
+        type: string
+        default: latest
+      kit-ref:
+        description: >-
+          Build with the kit from source instead: a ref of statewalker/statewalker-knowledge. For
+          use until the kit's packages are on npm.
+        type: string
+        default: ""
+      root-ref:
+        description: The ref of statewalker/statewalker-root whose glossary the preset links to.
+        type: string
+        default: main
+      setup:
+        description: Shell commands to run after `pnpm install` and before the build (e.g. a package build the site imports).
+        type: string
+        default: ""
+      node-version:
+        type: string
+        default: "24"
+      endpoint:
+        description: The S3 endpoint of the sites bucket.
+        type: string
+        default: https://s3.httpeers.net
+      bucket:
+        type: string
+        default: sites
+    secrets:
+      SITES_S3_ACCESS_KEY_ID:
+        required: false
+      SITES_S3_SECRET_ACCESS_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.target.outputs.target }}
+      domain: ${{ steps.target.outputs.domain }}
+    steps:
+      # publish, preview, remove or none; and the host name it is for.
+      - name: Target
+        id: target
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REF: ${{ github.ref }}
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          DOMAIN: ${{ inputs.domain }}
+          NAME: ${{ inputs.preview-name }}
+        run: |
+          set -euo pipefail
+          host='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+          printf '%s' "$DOMAIN" | grep -Eq "$host" || { echo "not a host name: $DOMAIN"; exit 1; }
+          printf '%s' "$NAME" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$' || { echo "not a name: $NAME"; exit 1; }
+          target=none host=
+          case "$EVENT" in
+            # A schedule always runs the default branch, and its payload has no repository
+            # (so no default_branch to compare with).
+            schedule) target=publish host=$DOMAIN ;;
+            push|workflow_dispatch)
+              if [ "$REF" = "$DEFAULT_REF" ]; then target=publish host=$DOMAIN; fi ;;
+            pull_request)
+              if [ "$HEAD_REPO" = "$REPO" ]; then
+                host="pr-$PR-$NAME.httpeers.net"
+                if [ "$ACTION" = closed ]; then target=remove; else target=preview; fi
+              fi ;;
+          esac
+          echo "target=$target host=$host"
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "domain=$host" >> "$GITHUB_OUTPUT"
+
+      - if: steps.target.outputs.target != 'remove'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The root's glossary
+        if: steps.target.outputs.target != 'remove'
+        uses: actions/checkout@v7
+        with:
+          repository: statewalker/statewalker-root
+          ref: ${{ inputs.root-ref }}
+          path: .site-sources/root
+          persist-credentials: false
+
+      - name: The kit, from source
+        if: steps.target.outputs.target != 'remove' && inputs.kit-ref != ''
+        uses: actions/checkout@v7
+        with:
+          repository: statewalker/statewalker-knowledge
+          ref: ${{ inputs.kit-ref }}
+          path: .site-sources/kit
+          persist-credentials: false
+
+      - if: steps.target.outputs.target != 'remove'
+        uses: pnpm/action-setup@v6
+
+      - if: steps.target.outputs.target != 'remove'
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: pnpm
+
+      - name: Install
+        if: steps.target.outputs.target != 'remove'
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: |
+          set -euo pipefail
+          if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; fi
+          if [ -n "$SETUP" ]; then bash -euo pipefail -c "$SETUP"; fi
+
+      # SITE_GENERATOR and SITE_CHECKS name the two commands, from source or from npm.
+      - name: Install the kit
+        if: steps.target.outputs.target != 'remove'
+        env:
+          KIT_REF: ${{ inputs.kit-ref }}
+          KIT_VERSION: ${{ inputs.kit-version }}
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/site-kit"
+          if [ -n "$KIT_REF" ]; then
+            src="$PWD/.site-sources/kit"
+            (cd "$src" && pnpm install --frozen-lockfile \
+              && pnpm --filter @statewalker/notebook-build --filter @statewalker/site-checks run build)
+            echo "SITE_GENERATOR=node $src/packages/site-generator/src/hosts/cli.ts" >> "$GITHUB_ENV"
+            echo "SITE_CHECKS=node $src/packages/site-checks/dist/cli.mjs" >> "$GITHUB_ENV"
+            (cd "$src/packages/site-checks" && pnpm exec playwright install --with-deps chromium)
+          else
+            mkdir -p "$kit" && cd "$kit"
+            echo '{"private":true}' > package.json
+            npm install --no-audit --no-fund \
+              "@statewalker/site-generator@$KIT_VERSION" "@statewalker/site-checks@$KIT_VERSION"
+            echo "SITE_GENERATOR=$kit/node_modules/.bin/site-generator" >> "$GITHUB_ENV"
+            echo "SITE_CHECKS=$kit/node_modules/.bin/site-checks" >> "$GITHUB_ENV"
+            npx --no-install playwright install --with-deps chromium
+          fi
+
+      # The build runs the static checks and fails on any problem; the runtime checks open every
+      # page in Chromium.
+      - name: Build
+        if: steps.target.outputs.target != 'remove'
+        env:
+          PREVIEW: ${{ steps.target.outputs.target == 'preview' }}
+        run: |
+          flags=()
+          if [ "$PREVIEW" = true ]; then flags+=(--preview); fi
+          $SITE_GENERATOR build . --out "$RUNNER_TEMP/site" --source "root=$PWD/.site-sources/root" "${flags[@]}"
+
+      - name: Runtime checks
+        if: steps.target.outputs.target != 'remove'
+        run: $SITE_CHECKS runtime "$RUNNER_TEMP/site"
+
+      - if: steps.target.outputs.target == 'publish' || steps.target.outputs.target == 'preview'
+        uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: ${{ runner.temp }}/site
+          include-hidden-files: true
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: needs.build.outputs.target != 'none'
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ needs.build.outputs.target == 'publish' && 'site-publish' || 'site-preview' }}
+      url: ${{ needs.build.outputs.target != 'remove' && format('https://{0}/', needs.build.outputs.domain) || '' }}
+    concurrency:
+      group: site-${{ needs.build.outputs.domain }}
+      cancel-in-progress: false
+    env:
+      DOMAIN: ${{ needs.build.outputs.domain }}
+      TARGET: ${{ needs.build.outputs.target }}
+      BUCKET: ${{ inputs.bucket }}
+      RCLONE_CONFIG_SITES_TYPE: s3
+      RCLONE_CONFIG_SITES_PROVIDER: Other
+      RCLONE_CONFIG_SITES_ENDPOINT: ${{ inputs.endpoint }}
+      RCLONE_CONFIG_SITES_ACCESS_KEY_ID: ${{ secrets.SITES_S3_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_SITES_SECRET_ACCESS_KEY: ${{ secrets.SITES_S3_SECRET_ACCESS_KEY }}
+      RCLONE_CONFIG_SITES_FORCE_PATH_STYLE: "true"
+    steps:
+      # A repository whose environment has no keys yet gets a warning, not a red check: the build
+      # and its checks still ran.
+      - name: Keys
+        id: keys
+        run: |
+          if [ -z "$RCLONE_CONFIG_SITES_ACCESS_KEY_ID" ] || [ -z "$RCLONE_CONFIG_SITES_SECRET_ACCESS_KEY" ]; then
+            echo "::warning::no SITES_S3_* secrets in this environment; $TARGET of $DOMAIN skipped"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: rclone
+        if: steps.keys.outputs.ok == 'true'
+        run: |
+          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
+          rclone version | head -1
+
+      - name: Remove the preview
+        if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target == 'remove'
+        run: |
+          rclone purge "sites:$BUCKET/$DOMAIN/" || echo "nothing at $DOMAIN"
+          echo "removed https://$DOMAIN/"
+
+      - if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target != 'remove'
+        uses: actions/download-artifact@v7
+        with:
+          name: site
+          path: site
+
+      # As publish-site.yml: every file but HTML first, then the pages that name them, then the
+      # removal of files the new build no longer has. A published page never names a file that is
+      # not there yet. The trailing slash names the prefix as a folder (see publish-site.yml).
+      - name: Publish
+        if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target != 'remove'
+        run: |
+          set -euo pipefail
+          target="sites:$BUCKET/$DOMAIN/"
+          rclone copy site "$target" --checksum --exclude '*.html'
+          rclone copy site "$target" --checksum --include '*.html'
+          rclone sync site "$target" --checksum
+          echo "published https://$DOMAIN/"
+
+      - name: Check the site answers
+        if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target != 'remove'
+        run: |
+          for _ in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://$DOMAIN/" || true)
+            case "$code" in 2*|3*) echo "https://$DOMAIN/ -> HTTP $code"; exit 0;; esac
+            sleep 3
+          done
+          echo "https://$DOMAIN/ answered HTTP ${code:-nothing}"
+          exit 1
