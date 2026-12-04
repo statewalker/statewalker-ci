@@ -111,7 +111,10 @@ jobs:
           printf '%s' "$NAME" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$' || { echo "not a name: $NAME"; exit 1; }
           target=none domain=
           case "$EVENT" in
-            push|schedule|workflow_dispatch)
+            # A schedule always runs the default branch, and its payload has no repository
+            # (so no default_branch to compare with).
+            schedule) target=publish domain=$DOMAIN ;;
+            push|workflow_dispatch)
               if [ "$REF" = "$DEFAULT_REF" ]; then target=publish domain=$DOMAIN; fi ;;
             pull_request)
               if [ "$HEAD_REPO" = "$REPO" ]; then
