@@ -33,6 +33,12 @@ name: Site
 # Keys: environment secrets `SITES_S3_ACCESS_KEY_ID` and `SITES_S3_SECRET_ACCESS_KEY` in
 # `site-publish` (write to the `sites` bucket under `<domain>/`) and in `site-preview` (write under
 # `pr-*` only).
+#
+# The kit: a site folder with a `site.json` is built by `@statewalker/site-astro` (Astro +
+# Starlight, statewalker-root#564): `sw-site check <site> --out <dir> [--preview]` builds it, then
+# opens every page in Chromium. Any other site folder is built by the older kit
+# (`@statewalker/site-generator` and `site-checks`), whose path goes once no project uses it
+# (statewalker-root#572).
 
 on:
   workflow_call:
@@ -45,22 +51,39 @@ on:
         description: The name in a pull request's preview host, pr-<number>-<preview-name>.httpeers.net.
         type: string
         required: true
+      site-dir:
+        description: The site folder, relative to the repository root.
+        type: string
+        default: site
+      site-astro-version:
+        description: >-
+          The npm range of @statewalker/site-astro that builds a site folder with a site.json,
+          e.g. 0 or ^1. Ignored when `kit-ref` is set.
+        type: string
+        default: "0"
       kit-version:
         description: >-
-          The npm range of @statewalker/site-generator and @statewalker/site-checks to build with,
-          e.g. ^1. Ignored when `kit-ref` is set.
+          The older kit (a site folder without site.json): the npm range of
+          @statewalker/site-generator and @statewalker/site-checks, e.g. ^1. Ignored when
+          `kit-ref` is set.
         type: string
         default: latest
       kit-ref:
         description: >-
-          Build with the kit from source instead: a ref of statewalker/statewalker-knowledge. For
-          use until the kit's packages are on npm.
+          Build with the kit from source instead: a ref of statewalker/statewalker-knowledge.
         type: string
         default: ""
       root-ref:
-        description: The ref of statewalker/statewalker-root whose glossary the preset links to.
+        description: >-
+          The older kit: the ref of statewalker/statewalker-root whose glossary the preset links to.
         type: string
         default: main
+      publish:
+        description: >-
+          false builds, checks and uploads the `site` artifact but publishes and previews nothing
+          (statewalker-ci's self-test).
+        type: boolean
+        default: true
       setup:
         description: Shell commands to run after `pnpm install` and before the build (e.g. a package build the site imports).
         type: string
@@ -104,6 +127,7 @@ jobs:
           REPO: ${{ github.repository }}
           DOMAIN: ${{ inputs.domain }}
           NAME: ${{ inputs.preview-name }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           host='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
@@ -122,6 +146,7 @@ jobs:
                 if [ "$ACTION" = closed ]; then target=remove; else target=preview; fi
               fi ;;
           esac
+          if [ "$PUBLISH" != true ]; then target=none; fi
           echo "target=$target host=$host"
           echo "target=$target" >> "$GITHUB_OUTPUT"
           echo "domain=$host" >> "$GITHUB_OUTPUT"
@@ -131,8 +156,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: The root's glossary
+      # astro: the site folder has a site.json (@statewalker/site-astro); generator: the older kit.
+      - name: Kit
+        id: kit
         if: steps.target.outputs.target != 'remove'
+        env:
+          SITE_DIR: ${{ inputs.site-dir }}
+        run: |
+          set -euo pipefail
+          if [ -f "$SITE_DIR/site.json" ]; then kit=astro; else kit=generator; fi
+          echo "kit=$kit"
+          echo "kit=$kit" >> "$GITHUB_OUTPUT"
+
+      - name: The root's glossary
+        if: steps.kit.outputs.kit == 'generator'
         uses: actions/checkout@v7
         with:
           repository: statewalker/statewalker-root
@@ -167,9 +204,49 @@ jobs:
           if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; fi
           if [ -n "$SETUP" ]; then bash -euo pipefail -c "$SETUP"; fi
 
-      # SITE_GENERATOR and SITE_CHECKS name the two commands, from source or from npm.
+      # SW_SITE names the command, from source or from npm. The kit is installed outside the
+      # project, so its packages never mix with the project's; it installs the site folder's own
+      # package.json itself.
       - name: Install the kit
-        if: steps.target.outputs.target != 'remove'
+        if: steps.kit.outputs.kit == 'astro'
+        env:
+          KIT_REF: ${{ inputs.kit-ref }}
+          KIT_VERSION: ${{ inputs.site-astro-version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KIT_REF" ]; then
+            src="$PWD/.site-sources/kit"
+            (cd "$src" && pnpm install --frozen-lockfile \
+              && pnpm --filter "@statewalker/site-astro..." run build)
+            echo "SW_SITE=node $src/packages/site-astro/dist/cli.mjs" >> "$GITHUB_ENV"
+            (cd "$src/packages/site-astro" && pnpm exec playwright install --with-deps chromium)
+          else
+            kit="$RUNNER_TEMP/site-kit"
+            mkdir -p "$kit" && cd "$kit"
+            echo '{"private":true}' > package.json
+            npm install --no-audit --no-fund "@statewalker/site-astro@$KIT_VERSION"
+            npm ls @statewalker/site-astro
+            echo "SW_SITE=$kit/node_modules/.bin/sw-site" >> "$GITHUB_ENV"
+            npx --no-install playwright install --with-deps chromium
+          fi
+
+      # Builds, then opens every page in Chromium; fails on a cell error, a console error, a
+      # request outside the site or a broken link.
+      - name: Build and check
+        if: steps.kit.outputs.kit == 'astro'
+        env:
+          SITE_DIR: ${{ inputs.site-dir }}
+          PREVIEW: ${{ steps.target.outputs.target == 'preview' }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [ "$PREVIEW" = true ]; then flags+=(--preview); fi
+          $SW_SITE check "$SITE_DIR" --out "$RUNNER_TEMP/site" \
+            --report "$RUNNER_TEMP/site-check.json" "${flags[@]}"
+
+      # The older kit. SITE_GENERATOR and SITE_CHECKS name the two commands, from source or npm.
+      - name: Install the older kit
+        if: steps.kit.outputs.kit == 'generator'
         env:
           KIT_REF: ${{ inputs.kit-ref }}
           KIT_VERSION: ${{ inputs.kit-version }}
@@ -195,8 +272,8 @@ jobs:
 
       # The build runs the static checks and fails on any problem; the runtime checks open every
       # page in Chromium.
-      - name: Build
-        if: steps.target.outputs.target != 'remove'
+      - name: Build (older kit)
+        if: steps.kit.outputs.kit == 'generator'
         env:
           PREVIEW: ${{ steps.target.outputs.target == 'preview' }}
         run: |
@@ -204,11 +281,11 @@ jobs:
           if [ "$PREVIEW" = true ]; then flags+=(--preview); fi
           $SITE_GENERATOR build . --out "$RUNNER_TEMP/site" --source "root=$PWD/.site-sources/root" "${flags[@]}"
 
-      - name: Runtime checks
-        if: steps.target.outputs.target != 'remove'
+      - name: Runtime checks (older kit)
+        if: steps.kit.outputs.kit == 'generator'
         run: $SITE_CHECKS runtime "$RUNNER_TEMP/site"
 
-      - if: steps.target.outputs.target == 'publish' || steps.target.outputs.target == 'preview'
+      - if: steps.target.outputs.target != 'remove'
         uses: actions/upload-artifact@v7
         with:
           name: site
