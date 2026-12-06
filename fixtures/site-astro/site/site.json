@@ -1,0 +1,6 @@
+{
+  "title": "Site Fixture",
+  "description": "The site statewalker-ci's self-test builds with site.yml",
+  "url": "https://site-fixture.example.com",
+  "nav": [{ "page": "" }, { "page": "cells" }]
+}

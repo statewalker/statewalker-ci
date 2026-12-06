@@ -295,8 +295,13 @@ the workflow's header.
 - Keys are GitHub environment secrets, `SITES_S3_ACCESS_KEY_ID` and `SITES_S3_SECRET_ACCESS_KEY`:
   in `site-publish` (deployment branches: the default branch only) and `site-preview` (a key that
   can write `pr-*` prefixes only). Pull requests from forks are built and checked, never published.
-- `kit-ref` builds with the kit from `statewalker/statewalker-knowledge` sources until its packages
-  are on npm; then `kit-version` (an npm range) picks them.
+- The kit: a site folder (`site-dir`, default `site`) with a `site.json` is built and checked by
+  `@statewalker/site-astro` (`sw-site check`, the range in `site-astro-version`, default `0`),
+  installed with npm outside the project. Any other site folder is built by the older kit
+  (`@statewalker/site-generator` and `site-checks`, `kit-version`), until no project uses it.
+  `kit-ref` builds with either kit from `statewalker/statewalker-knowledge` sources instead.
+- `publish: false` builds, checks and uploads the `site` artifact without publishing: the
+  self-test runs it on `fixtures/site-astro/site`.
 
 ## Dependents update themselves after a publish
 
