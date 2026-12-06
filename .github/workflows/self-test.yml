@@ -59,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           for f in index.html cells/index.html _headers sitemap-index.xml; do
-            test -f "site/$f" || { echo "missing $f"; ls -R site | head -50; exit 1; }
+            test -f "site/$f" || { echo "missing $f"; find site | head -50; exit 1; }
           done
           grep -q 'class="sw-cell"' site/cells/index.html
           echo "the site has $(find site -name '*.html' | wc -l) pages"
