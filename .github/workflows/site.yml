@@ -339,7 +339,7 @@ jobs:
           echo "removed https://$DOMAIN/"
 
       - if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target != 'remove'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: site
           path: site
