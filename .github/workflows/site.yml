@@ -232,7 +232,8 @@ jobs:
           path: |
             ${{ runner.temp }}/site-kit
             ~/.cache/ms-playwright
-          key: site-kit-${{ runner.os }}-${{ steps.kit-version.outputs.version }}
+          # The runner image too: a new Ubuntu gets its own Chromium.
+          key: site-kit-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.kit-version.outputs.version }}
 
       - name: Install the kit
         if: steps.kit.outputs.kit == 'astro'
