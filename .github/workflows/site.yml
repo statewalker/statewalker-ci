@@ -224,6 +224,7 @@ jobs:
             });')
           echo "@statewalker/site-astro $KIT_VERSION -> $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
       - name: Kit cache
         if: steps.kit-version.outputs.version != ''
@@ -233,7 +234,7 @@ jobs:
             ${{ runner.temp }}/site-kit
             ~/.cache/ms-playwright
           # The runner image too: a new Ubuntu gets its own Chromium.
-          key: site-kit-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.kit-version.outputs.version }}
+          key: site-kit-${{ runner.os }}-${{ steps.kit-version.outputs.image }}-${{ steps.kit-version.outputs.version }}
 
       - name: Install the kit
         if: steps.kit.outputs.kit == 'astro'
