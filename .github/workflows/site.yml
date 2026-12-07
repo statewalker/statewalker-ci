@@ -390,7 +390,7 @@ jobs:
             csp=$(curl -fsSI "https://$DOMAIN/" | tr -d '\r' | grep -i '^content-security-policy:' || true)
             for d in script-src connect-src; do
               tr ';' '\n' <<<"$csp" | grep -i "^ *$d " | grep -qF "$origin" \
-                || problem="${problem:-the policy's $d does not allow $origin}"
+                || problem="${problem:-the content security policy ($d) does not allow $origin}"
             done
             [ -z "$problem" ] && break
             echo "try $try: $problem"; sleep 10
