@@ -1,0 +1,20 @@
+name: probe-stats
+on:
+  push:
+    branches: ["claude/site-stats-check-1796625150"]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        domain: [cellb.dev, vcs.statewalker.com, statewalker.com, httpeers.com, fsm.statewalker.com]
+    steps:
+      - run: |
+          D=${{ matrix.domain }}
+          echo "== home"; curl -sS -o /tmp/p.html -w '%{http_code}\n' https://$D/ || true
+          grep -o '<script[^>]*stats[^>]*>' /tmp/p.html || echo "no stats tag"
+          grep -o 'href="[^"]*privacy[^"]*"' /tmp/p.html | head -2 || true
+          echo "== csp"; curl -sSI https://$D/ | grep -i 'content-security\|^server\|^HTTP' || true
+          echo "== privacy"; curl -sS -o /dev/null -w '%{http_code} %{url_effective}\n' -L https://statewalker.com/privacy/ || true
+          echo "== stats"; curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' https://stats.statewalker.com/script.js; curl -sS https://stats.statewalker.com/api/heartbeat; echo

@@ -367,3 +367,27 @@ jobs:
           done
           echo "https://$DOMAIN/ answered HTTP ${code:-nothing}"
           exit 1
+
+      # A build with statistics (site.json's `analytics`) is published with Umami's script: check
+      # that the live home page loads it with the built website id, that its policy lets the script
+      # load and report, and that the statistics host answers. Nothing is sent to Umami.
+      - name: Check the statistics
+        if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target == 'publish'
+        run: |
+          set -euo pipefail
+          tag=$(grep -o '<script[^>]*data-website-id="[^"]*"[^>]*>' site/index.html | head -1 || true)
+          if [ -z "$tag" ]; then echo "no statistics in this build"; exit 0; fi
+          id=$(printf '%s' "$tag" | sed -E 's/.*data-website-id="([^"]*)".*/\1/')
+          src=$(printf '%s' "$tag" | sed -E 's/.* src="([^"]*)".*/\1/')
+          origin=$(printf '%s' "$src" | sed -E 's#^(https://[^/]+).*#\1#')
+          echo "statistics: $src, website $id"
+          page=$(curl -fsS "https://$DOMAIN/")
+          printf '%s' "$page" | grep -q "data-website-id=\"$id\"" \
+            || { echo "::error::https://$DOMAIN/ does not load the statistics script for $id"; exit 1; }
+          csp=$(curl -fsSI "https://$DOMAIN/" | tr -d '\r' | grep -i '^content-security-policy:' || true)
+          for d in script-src connect-src; do
+            printf '%s' "$csp" | tr ';' '\n' | grep -i "^ *$d " | grep -qF "$origin" \
+              || { echo "::error::the policy's $d does not allow $origin"; exit 1; }
+          done
+          curl -fsS -o /dev/null -w "$src -> HTTP %{http_code} %{content_type}\n" "$src"
+          curl -fsS -w "\n" "$origin/api/heartbeat"
