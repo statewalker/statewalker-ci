@@ -381,13 +381,21 @@ jobs:
           src=$(printf '%s' "$tag" | sed -E 's/.* src="([^"]*)".*/\1/')
           origin=$(printf '%s' "$src" | sed -E 's#^(https://[^/]+).*#\1#')
           echo "statistics: $src, website $id"
-          page=$(curl -fsS "https://$DOMAIN/")
-          printf '%s' "$page" | grep -q "data-website-id=\"$id\"" \
-            || { echo "::error::https://$DOMAIN/ does not load the statistics script for $id"; exit 1; }
-          csp=$(curl -fsSI "https://$DOMAIN/" | tr -d '\r' | grep -i '^content-security-policy:' || true)
-          for d in script-src connect-src; do
-            printf '%s' "$csp" | tr ';' '\n' | grep -i "^ *$d " | grep -qF "$origin" \
-              || { echo "::error::the policy's $d does not allow $origin"; exit 1; }
+          # The host caches a site's files and _headers for up to 60 s: retry past that.
+          for try in $(seq 1 12); do
+            problem=""
+            page=$(curl -fsS "https://$DOMAIN/" || true)
+            grep -q "data-website-id=\"$id\"" <<<"$page" \
+              || problem="https://$DOMAIN/ does not load the statistics script for $id"
+            csp=$(curl -fsSI "https://$DOMAIN/" | tr -d '\r' | grep -i '^content-security-policy:' || true)
+            for d in script-src connect-src; do
+              tr ';' '\n' <<<"$csp" | grep -i "^ *$d " | grep -qF "$origin" \
+                || problem="${problem:-the policy's $d does not allow $origin}"
+            done
+            [ -z "$problem" ] && break
+            echo "try $try: $problem"; sleep 10
           done
+          if [ -n "$problem" ]; then echo "::error::$problem"; exit 1; fi
+          echo "https://$DOMAIN/ loads it and its policy allows $origin"
           curl -fsS -o /dev/null -w "$src -> HTTP %{http_code} %{content_type}\n" "$src"
           curl -fsS -w "\n" "$origin/api/heartbeat"
