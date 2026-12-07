@@ -207,11 +207,39 @@ jobs:
       # SW_SITE names the command, from source or from npm. The kit is installed outside the
       # project, so its packages never mix with the project's; it installs the site folder's own
       # package.json itself.
+      # The published kit and its Chromium come from a cache keyed by the exact version the
+      # range resolves to, so a new release is installed once and reused after (npm install and
+      # the browser download were about 27 of the step's 45 s). Chromium's system packages still
+      # install on every run.
+      - name: Resolve the kit
+        id: kit-version
+        if: steps.kit.outputs.kit == 'astro' && inputs.kit-ref == ''
+        env:
+          KIT_VERSION: ${{ inputs.site-astro-version }}
+        run: |
+          set -euo pipefail
+          version=$(npm view "@statewalker/site-astro@$KIT_VERSION" version --json | node -e '
+            let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+              const v = JSON.parse(s); console.log(Array.isArray(v) ? v.at(-1) : v);
+            });')
+          echo "@statewalker/site-astro $KIT_VERSION -> $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Kit cache
+        if: steps.kit-version.outputs.version != ''
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/site-kit
+            ~/.cache/ms-playwright
+          key: site-kit-${{ runner.os }}-${{ steps.kit-version.outputs.version }}
+
       - name: Install the kit
         if: steps.kit.outputs.kit == 'astro'
         env:
           KIT_REF: ${{ inputs.kit-ref }}
           KIT_VERSION: ${{ inputs.site-astro-version }}
+          KIT_EXACT: ${{ steps.kit-version.outputs.version }}
         run: |
           set -euo pipefail
           if [ -n "$KIT_REF" ]; then
@@ -223,10 +251,15 @@ jobs:
           else
             kit="$RUNNER_TEMP/site-kit"
             mkdir -p "$kit" && cd "$kit"
-            echo '{"private":true}' > package.json
-            npm install --no-audit --no-fund "@statewalker/site-astro@$KIT_VERSION"
+            if [ "$(node -p 'require("./node_modules/@statewalker/site-astro/package.json").version' 2>/dev/null)" = "$KIT_EXACT" ]; then
+              echo "@statewalker/site-astro@$KIT_EXACT from the cache"
+            else
+              echo '{"private":true}' > package.json
+              npm install --no-audit --no-fund "@statewalker/site-astro@$KIT_EXACT"
+            fi
             npm ls @statewalker/site-astro
             echo "SW_SITE=$kit/node_modules/.bin/sw-site" >> "$GITHUB_ENV"
+            # Downloads nothing when the cached browser is this Playwright's.
             npx --no-install playwright install --with-deps chromium
           fi
 
