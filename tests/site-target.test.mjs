@@ -115,6 +115,7 @@ for (const file of files) {
     assert.match(s.env.SHA256, /^[0-9a-f]{64}$/);
     assert.match(s.run, /sha256sum -c/);
     assert.doesNotMatch(s.run, /install\.sh/);
+    assert.doesNotMatch(s.run, /\| head/, "under pipefail, head closing the pipe fails the step");
   });
 }
 

@@ -162,9 +162,7 @@ jobs:
           to=$(jq -ce 'if type == "array" and length > 0 and all(.[]; type == "string" and . != "") then . else error end' <<<"$to") \
             || { echo "SITES_TARGETS and SITES_PREVIEW_TARGETS are JSON lists of GitHub environments"; exit 1; }
           echo "target=$target host=$host environments=$to"
-          echo "environments=$to" >> "$GITHUB_OUTPUT"
-          echo "target=$target" >> "$GITHUB_OUTPUT"
-          echo "domain=$host" >> "$GITHUB_OUTPUT"
+          { echo "environments=$to"; echo "target=$target"; echo "domain=$host"; } >> "$GITHUB_OUTPUT"
 
       - if: steps.target.outputs.target != 'remove'
         uses: actions/checkout@v7
@@ -406,8 +404,8 @@ jobs:
       - name: rclone
         if: steps.keys.outputs.ok == 'true'
         env:
-          VERSION: 1.71.2
-          SHA256: ab9fa5877cee91c64fdfd61a27028a458cf618b39259e5c371dc2ec34a12e415
+          VERSION: 1.76.1
+          SHA256: 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
         run: |
           set -euo pipefail
           name="rclone-v$VERSION-linux-amd64"
@@ -416,7 +414,7 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/rclone.zip" | sha256sum -c -
           unzip -qjo "$RUNNER_TEMP/rclone.zip" "$name/rclone" -d "$RUNNER_TEMP/bin"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/bin/rclone" version | head -1
+          "$RUNNER_TEMP/bin/rclone" version | sed -n 1p # not head: a closed pipe fails the step
 
       - name: Remove the preview
         if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target == 'remove'
