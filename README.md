@@ -309,7 +309,8 @@ for private repositories, set the other variables on the repository: it then has
 `SITES_DOMAINS` changes the names inside the site's files as well, just before they are published
 (`scripts/rename-domains.mjs`): the relay, the statistics, the session zone, canonical addresses and
 links to sister sites, with the hashes of inline scripts in `_headers`. So one build goes to several
-environments, and no project needs a setting per name. Two limits: a visible text that names a
+environments, and a site published by these two workflows needs no setting per name. A site published
+in another way is not renamed. Two more limits: a visible text that names a
 replaced domain changes too, and compressed search indexes keep the old text.
 
 ## Documentation sites (`site.yml`)

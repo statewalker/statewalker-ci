@@ -9,6 +9,7 @@
 //
 // A page's Content Security Policy lists the hashes of its inline scripts, and `integrity` those
 // of files: a hash of text this changed is recomputed.
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -51,9 +52,13 @@ export function renameSite(folder, domains) {
   for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
     const file = path.join(entry.parentPath, entry.name);
     if (!entry.isFile() || !TEXT.test(file)) continue;
-    const text = readFileSync(file, "utf8");
-    // Not UTF-8 after all: writing it back would damage it.
-    if (text.includes("\uFFFD")) continue;
+    const bytes = readFileSync(file);
+    if (!isUtf8(bytes)) {
+      // Writing it back as text would damage it.
+      console.log(`::warning::${file} is not UTF-8: left as it is, old names included`);
+      continue;
+    }
+    const text = bytes.toString("utf8");
     before.set(file, text);
     after.set(file, rename(text));
   }

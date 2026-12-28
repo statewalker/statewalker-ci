@@ -64,6 +64,10 @@ test("a site: hashes follow the renamed scripts, other files are untouched", () 
   assert.ok(readFileSync(file("b.html"), "utf8").includes(sha(now)));
   assert.deepEqual(readFileSync(file("x.wasm")), binary);
   assert.deepEqual(readFileSync(file("broken.txt")), binary);
+  // The replacement character is an ordinary one in a bundle; it does not make a file binary.
+  writeFileSync(file("entities.js"), `const bad="\uFFFD";${script}`);
+  assert.equal(renameSite(dir, domains), 1);
+  assert.equal(readFileSync(file("entities.js"), "utf8"), `const bad="\uFFFD";${now}`);
   // With no map nothing changes.
   assert.equal(renameSite(dir, {}), 0);
 });
