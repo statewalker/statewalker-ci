@@ -155,6 +155,24 @@ jobs:
           pnpm install --frozen-lockfile
           ${{ inputs.build }}
 
+      # The names inside the files too: the relay, the statistics, canonical addresses, links.
+      - name: The renaming script
+        if: ${{ !inputs.remove && vars.SITES_DOMAINS != '' }}
+        uses: actions/checkout@v7
+        with:
+          repository: statewalker/statewalker-ci
+          path: .statewalker-ci
+          persist-credentials: false
+
+      - name: Rename the domains in the site
+        if: ${{ !inputs.remove && vars.SITES_DOMAINS != '' }}
+        env:
+          SITES_DOMAINS: ${{ vars.SITES_DOMAINS }}
+        run: |
+          set -euo pipefail
+          mv .statewalker-ci "$RUNNER_TEMP/statewalker-ci"
+          node "$RUNNER_TEMP/statewalker-ci/scripts/rename-domains.mjs" "$SITE_PATH"
+
       - name: Publish
         if: ${{ !inputs.remove }}
         run: |

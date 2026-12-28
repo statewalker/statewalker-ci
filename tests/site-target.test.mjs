@@ -109,6 +109,16 @@ for (const file of files) {
     assert.equal(inputs.bucket.default, "");
   });
 
+  test(`${file}: the files are renamed before they are published, and only with a map`, () => {
+    const { steps } = workflow(file).jobs.publish;
+    const at = (name) => steps.findIndex((s) => s.name === name);
+    assert.ok(at("The site's name") < at("Rename the domains in the site"));
+    assert.ok(at("Rename the domains in the site") < at("Publish"));
+    for (const name of ["The renaming script", "Rename the domains in the site"]) {
+      assert.match(steps[at(name)].if, /vars\.SITES_DOMAINS != ''/);
+    }
+  });
+
   test(`${file}: rclone is one version, checked before it runs`, () => {
     const s = workflow(file).jobs.publish.steps.find((x) => x.name === "rclone");
     assert.match(s.env.VERSION, /^\d+\.\d+\.\d+$/);

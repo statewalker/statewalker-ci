@@ -306,8 +306,12 @@ one that fails does not stop the other. `SITES_TARGETS` and `SITES_PREVIEW_TARGE
 repository or the organization, since they choose the environment. On a plan without environments
 for private repositories, set the other variables on the repository: it then has one target.
 
-`SITES_DOMAINS` changes where a site is published. The addresses inside its pages come from its own
-settings (`site.json`).
+`SITES_DOMAINS` changes the names inside the site's files as well, just before they are published
+(`scripts/rename-domains.mjs`): the relay, the statistics, the session zone, canonical addresses and
+links to sister sites, with the hashes of inline scripts in `_headers`. So one build goes to several
+environments, and a site published by these two workflows needs no setting per name. A site published
+in another way is not renamed. Two more limits: a visible text that names a
+replaced domain changes too, and compressed search indexes keep the old text.
 
 ## Documentation sites (`site.yml`)
 
