@@ -17,6 +17,10 @@ name: Publish site
 # name them, then (unless `delete: false`) the removal of files the new build no longer has. A
 # published page therefore never points at a file that is not there yet.
 #
+# Where it goes is not written here. GitHub variables of the project, its organization or the
+# GitHub environment name the target, so a move to another server or storage needs no commit
+# (README.md, "Where sites are published"). With none set, sites go to httpeers.net's server.
+#
 # `remove: true` deletes the whole prefix instead (a pull request preview that was closed).
 
 on:
@@ -46,45 +50,86 @@ on:
         type: string
         default: "24"
       endpoint:
-        description: The S3 endpoint of the sites bucket.
+        description: >-
+          The S3 endpoint of the sites bucket. Leave it out: the variable SITES_S3_ENDPOINT then
+          decides, and https://s3.httpeers.net without it.
         type: string
-        default: https://s3.httpeers.net
+        default: ""
       bucket:
+        description: The bucket. Leave it out, as `endpoint` (SITES_S3_BUCKET, then `sites`).
         type: string
-        default: sites
+        default: ""
     secrets:
+      # Not `required`: they may be in the GitHub environments SITES_TARGETS names.
       SITES_S3_ACCESS_KEY_ID:
-        required: true
+        required: false
       SITES_S3_SECRET_ACCESS_KEY:
-        required: true
+        required: false
 
 jobs:
   publish:
+    # The check keeps its name, `publish`, while no target is named.
+    name: publish${{ matrix.environment && format(' ({0})', matrix.environment) || '' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # An empty name is no environment: the project's own secrets and variables.
+        environment: ${{ fromJSON((github.event_name == 'pull_request' && vars.SITES_PREVIEW_TARGETS || github.event_name != 'pull_request' && vars.SITES_TARGETS) || '[""]') }}
+    environment: ${{ matrix.environment }}
     concurrency:
-      group: site-${{ inputs.domain }}
+      group: site-${{ inputs.domain }}-${{ matrix.environment }}
       cancel-in-progress: false
     env:
-      DOMAIN: ${{ inputs.domain }}
+      ASKED: ${{ inputs.domain }}
       SITE_PATH: ${{ inputs.path }}
-      BUCKET: ${{ inputs.bucket }}
+      BUCKET: ${{ inputs.bucket || vars.SITES_S3_BUCKET || 'sites' }}
+      DOMAINS: ${{ vars.SITES_DOMAINS }}
+      SERVER: ${{ vars.SITES_SERVER_ADDRESS }}
       RCLONE_CONFIG_SITES_TYPE: s3
-      RCLONE_CONFIG_SITES_PROVIDER: Other
-      RCLONE_CONFIG_SITES_ENDPOINT: ${{ inputs.endpoint }}
+      RCLONE_CONFIG_SITES_PROVIDER: ${{ vars.SITES_S3_PROVIDER || 'Other' }}
+      RCLONE_CONFIG_SITES_ENDPOINT: ${{ inputs.endpoint || vars.SITES_S3_ENDPOINT || 'https://s3.httpeers.net' }}
+      RCLONE_CONFIG_SITES_REGION: ${{ vars.SITES_S3_REGION }}
       RCLONE_CONFIG_SITES_ACCESS_KEY_ID: ${{ secrets.SITES_S3_ACCESS_KEY_ID }}
       RCLONE_CONFIG_SITES_SECRET_ACCESS_KEY: ${{ secrets.SITES_S3_SECRET_ACCESS_KEY }}
       RCLONE_CONFIG_SITES_FORCE_PATH_STYLE: "true"
     steps:
-      # The domain becomes a bucket prefix: a malformed one could write over another site.
-      - name: Check the domain
+      # The host name in this environment. SITES_DOMAINS replaces names or whole zones, the most
+      # specific first: {"httpeers.net": "example.org"} makes demo.httpeers.net demo.example.org.
+      # The name becomes a bucket prefix: a malformed one could write over another site.
+      - name: The site's name
+        id: name
         run: |
-          printf '%s' "$DOMAIN" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
-            || { echo "not a host name: $DOMAIN"; exit 1; }
+          set -euo pipefail
+          domain=$(jq -rn --arg d "$ASKED" --argjson names "${DOMAINS:-{\}}" '
+            [$names | to_entries[] | select(.key as $k | $d == $k or ($d | endswith("." + $k)))]
+            | max_by(.key | length)
+            | if . then $d[:($d | length) - (.key | length)] + .value else $d end')
+          printf '%s' "$domain" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
+            || { echo "not a host name: $domain"; exit 1; }
+          if [ "$domain" != "$ASKED" ]; then echo "$ASKED is $domain here (SITES_DOMAINS)"; fi
+          echo "DOMAIN=$domain" >> "$GITHUB_ENV"
+          echo "domain=$domain" >> "$GITHUB_OUTPUT"
+
+      - name: Keys
+        run: |
+          if [ -z "$RCLONE_CONFIG_SITES_ACCESS_KEY_ID" ] || [ -z "$RCLONE_CONFIG_SITES_SECRET_ACCESS_KEY" ]; then
+            echo "no SITES_S3_* secrets here"; exit 1
+          fi
 
       - name: rclone
+        env:
+          VERSION: 1.76.1
+          SHA256: 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
         run: |
-          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
-          rclone version | head -1
+          set -euo pipefail
+          name="rclone-v$VERSION-linux-amd64"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rclone.zip" \
+            "https://github.com/rclone/rclone/releases/download/v$VERSION/$name.zip"
+          echo "$SHA256  $RUNNER_TEMP/rclone.zip" | sha256sum -c -
+          unzip -qjo "$RUNNER_TEMP/rclone.zip" "$name/rclone" -d "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/rclone" version | sed -n 1p # not head: a closed pipe fails the step
 
       - name: Remove the site
         if: inputs.remove
@@ -127,8 +172,10 @@ jobs:
       - name: Check the site answers
         if: ${{ !inputs.remove }}
         run: |
+          # SITES_SERVER_ADDRESS: ask that server, whatever the DNS says (it may not name it yet).
+          to=(); if [ -n "$SERVER" ]; then to=(--resolve "$DOMAIN:443:$SERVER"); fi
           for _ in $(seq 1 10); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "https://$DOMAIN/" || true)
+            code=$(curl -s "${to[@]}" -o /dev/null -w '%{http_code}' "https://$DOMAIN/" || true)
             case "$code" in 2*|3*) echo "https://$DOMAIN/ -> HTTP $code"; exit 0;; esac
             sleep 3
           done

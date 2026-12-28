@@ -282,6 +282,33 @@ jobs:
   a site without an `index.html` at its root needs a `.site/config.json` that serves something
   there.
 
+## Where sites are published
+
+`publish-site.yml` and `site.yml` publish to httpeers.net's server unless GitHub variables say
+otherwise. A site moves to another server, storage or domain by changing them, with no commit in its
+project. Each is read from the GitHub environment, the repository or the organization, the closest
+first.
+
+| Variable | What it sets | Without it |
+|---|---|---|
+| `SITES_S3_ENDPOINT` | the storage's address | `https://s3.httpeers.net` |
+| `SITES_S3_BUCKET` | the bucket | `sites` |
+| `SITES_S3_REGION` | the region, for a storage that needs one | none |
+| `SITES_S3_PROVIDER` | rclone's name for the service (`Cloudflare`, `AWS`, `Scaleway`...) | `Other` |
+| `SITES_DOMAINS` | names to replace, as JSON: `{"httpeers.net": "example.org"}` also makes `demo.httpeers.net` and every preview a name of `example.org` | the names in the workflows |
+| `SITES_SERVER_ADDRESS` | the server's IP address the check after publishing asks, before the DNS names it | the DNS |
+| `SITES_TARGETS` | GitHub environments to publish to, as JSON: `["site-publish", "site-publish-new"]` | `site-publish` (`publish-site.yml`: no environment) |
+| `SITES_PREVIEW_TARGETS` | the same for pull request previews | `site-preview` (`publish-site.yml`: no environment) |
+
+**Two servers at once**, while a move lasts: create a second environment with the new storage's
+`SITES_S3_*` variables and secrets, and name both in `SITES_TARGETS`. Each gets its own job, and
+one that fails does not stop the other. `SITES_TARGETS` and `SITES_PREVIEW_TARGETS` belong to the
+repository or the organization, since they choose the environment. On a plan without environments
+for private repositories, set the other variables on the repository: it then has one target.
+
+`SITES_DOMAINS` changes where a site is published. The addresses inside its pages come from its own
+settings (`site.json`).
+
 ## Documentation sites (`site.yml`)
 
 `site.yml` builds a project's `site/` folder with the statewalker site kit, checks it (static
