@@ -34,6 +34,10 @@ name: Site
 # `site-publish` (write to the `sites` bucket under `<domain>/`) and in `site-preview` (write under
 # `pr-*` only).
 #
+# Where it goes is not written here. GitHub variables of the project, its organization or the
+# GitHub environment name the target, so a move to another server or storage needs no commit
+# (README.md, "Where sites are published"). With none set, sites go to httpeers.net's server.
+#
 # The kit: a site folder with a `site.json` is built by `@statewalker/site-astro` (Astro +
 # Starlight, statewalker-root#564): `sw-site check <site> --out <dir> [--preview]` builds it, then
 # opens every page in Chromium. Any other site folder is built by the older kit
@@ -92,12 +96,15 @@ on:
         type: string
         default: "24"
       endpoint:
-        description: The S3 endpoint of the sites bucket.
+        description: >-
+          The S3 endpoint of the sites bucket. Leave it out: the variable SITES_S3_ENDPOINT then
+          decides, and https://s3.httpeers.net without it.
         type: string
-        default: https://s3.httpeers.net
+        default: ""
       bucket:
+        description: The bucket. Leave it out, as `endpoint` (SITES_S3_BUCKET, then `sites`).
         type: string
-        default: sites
+        default: ""
     secrets:
       SITES_S3_ACCESS_KEY_ID:
         required: false
@@ -113,6 +120,7 @@ jobs:
     outputs:
       target: ${{ steps.target.outputs.target }}
       domain: ${{ steps.target.outputs.domain }}
+      environments: ${{ steps.target.outputs.environments }}
     steps:
       # publish, preview, remove or none; and the host name it is for.
       - name: Target
@@ -128,6 +136,8 @@ jobs:
           DOMAIN: ${{ inputs.domain }}
           NAME: ${{ inputs.preview-name }}
           PUBLISH: ${{ inputs.publish }}
+          TARGETS: ${{ vars.SITES_TARGETS }}
+          PREVIEW_TARGETS: ${{ vars.SITES_PREVIEW_TARGETS }}
         run: |
           set -euo pipefail
           host='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
@@ -147,7 +157,12 @@ jobs:
               fi ;;
           esac
           if [ "$PUBLISH" != true ]; then target=none; fi
-          echo "target=$target host=$host"
+          # The GitHub environments it goes to, one publishing job each.
+          if [ "$target" = publish ]; then to=${TARGETS:-'["site-publish"]'}; else to=${PREVIEW_TARGETS:-'["site-preview"]'}; fi
+          to=$(jq -ce 'if type == "array" and length > 0 and all(.[]; type == "string" and . != "") then . else error end' <<<"$to") \
+            || { echo "SITES_TARGETS and SITES_PREVIEW_TARGETS are JSON lists of GitHub environments"; exit 1; }
+          echo "target=$target host=$host environments=$to"
+          echo "environments=$to" >> "$GITHUB_OUTPUT"
           echo "target=$target" >> "$GITHUB_OUTPUT"
           echo "domain=$host" >> "$GITHUB_OUTPUT"
 
@@ -331,24 +346,51 @@ jobs:
   publish:
     needs: build
     if: needs.build.outputs.target != 'none'
+    # The check keeps its name, `publish`, for the usual environment.
+    name: publish${{ matrix.environment != 'site-publish' && matrix.environment != 'site-preview' && format(' ({0})', matrix.environment) || '' }}
     runs-on: ubuntu-latest
+    strategy:
+      # One environment that is down does not keep the others from the new site.
+      fail-fast: false
+      matrix:
+        environment: ${{ fromJSON(needs.build.outputs.environments) }}
     environment:
-      name: ${{ needs.build.outputs.target == 'publish' && 'site-publish' || 'site-preview' }}
-      url: ${{ needs.build.outputs.target != 'remove' && format('https://{0}/', needs.build.outputs.domain) || '' }}
+      name: ${{ matrix.environment }}
+      url: ${{ needs.build.outputs.target != 'remove' && steps.name.outputs.domain && format('https://{0}/', steps.name.outputs.domain) || '' }}
     concurrency:
-      group: site-${{ needs.build.outputs.domain }}
+      group: site-${{ needs.build.outputs.domain }}-${{ matrix.environment }}
       cancel-in-progress: false
     env:
-      DOMAIN: ${{ needs.build.outputs.domain }}
+      ASKED: ${{ needs.build.outputs.domain }}
       TARGET: ${{ needs.build.outputs.target }}
-      BUCKET: ${{ inputs.bucket }}
+      BUCKET: ${{ inputs.bucket || vars.SITES_S3_BUCKET || 'sites' }}
+      DOMAINS: ${{ vars.SITES_DOMAINS }}
+      SERVER: ${{ vars.SITES_SERVER_ADDRESS }}
       RCLONE_CONFIG_SITES_TYPE: s3
-      RCLONE_CONFIG_SITES_PROVIDER: Other
-      RCLONE_CONFIG_SITES_ENDPOINT: ${{ inputs.endpoint }}
+      RCLONE_CONFIG_SITES_PROVIDER: ${{ vars.SITES_S3_PROVIDER || 'Other' }}
+      RCLONE_CONFIG_SITES_ENDPOINT: ${{ inputs.endpoint || vars.SITES_S3_ENDPOINT || 'https://s3.httpeers.net' }}
+      RCLONE_CONFIG_SITES_REGION: ${{ vars.SITES_S3_REGION }}
       RCLONE_CONFIG_SITES_ACCESS_KEY_ID: ${{ secrets.SITES_S3_ACCESS_KEY_ID }}
       RCLONE_CONFIG_SITES_SECRET_ACCESS_KEY: ${{ secrets.SITES_S3_SECRET_ACCESS_KEY }}
       RCLONE_CONFIG_SITES_FORCE_PATH_STYLE: "true"
     steps:
+      # The host name in this environment. SITES_DOMAINS replaces names or whole zones, the most
+      # specific first: {"httpeers.net": "example.org"} makes demo.httpeers.net demo.example.org.
+      # The name becomes a bucket prefix: a malformed one could write over another site.
+      - name: The site's name
+        id: name
+        run: |
+          set -euo pipefail
+          domain=$(jq -rn --arg d "$ASKED" --argjson names "${DOMAINS:-{\}}" '
+            [$names | to_entries[] | select(.key as $k | $d == $k or ($d | endswith("." + $k)))]
+            | max_by(.key | length)
+            | if . then $d[:($d | length) - (.key | length)] + .value else $d end')
+          printf '%s' "$domain" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
+            || { echo "not a host name: $domain"; exit 1; }
+          if [ "$domain" != "$ASKED" ]; then echo "$ASKED is $domain here (SITES_DOMAINS)"; fi
+          echo "DOMAIN=$domain" >> "$GITHUB_ENV"
+          echo "domain=$domain" >> "$GITHUB_OUTPUT"
+
       # A repository whose environment has no keys yet gets a warning, not a red check: the build
       # and its checks still ran.
       - name: Keys
@@ -363,9 +405,18 @@ jobs:
 
       - name: rclone
         if: steps.keys.outputs.ok == 'true'
+        env:
+          VERSION: 1.71.2
+          SHA256: ab9fa5877cee91c64fdfd61a27028a458cf618b39259e5c371dc2ec34a12e415
         run: |
-          curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
-          rclone version | head -1
+          set -euo pipefail
+          name="rclone-v$VERSION-linux-amd64"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rclone.zip" \
+            "https://github.com/rclone/rclone/releases/download/v$VERSION/$name.zip"
+          echo "$SHA256  $RUNNER_TEMP/rclone.zip" | sha256sum -c -
+          unzip -qjo "$RUNNER_TEMP/rclone.zip" "$name/rclone" -d "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/rclone" version | head -1
 
       - name: Remove the preview
         if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target == 'remove'
@@ -395,8 +446,10 @@ jobs:
       - name: Check the site answers
         if: steps.keys.outputs.ok == 'true' && needs.build.outputs.target != 'remove'
         run: |
+          # SITES_SERVER_ADDRESS: ask that server, whatever the DNS says (it may not name it yet).
+          to=(); if [ -n "$SERVER" ]; then to=(--resolve "$DOMAIN:443:$SERVER"); fi
           for _ in $(seq 1 10); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "https://$DOMAIN/" || true)
+            code=$(curl -s "${to[@]}" -o /dev/null -w '%{http_code}' "https://$DOMAIN/" || true)
             case "$code" in 2*|3*) echo "https://$DOMAIN/ -> HTTP $code"; exit 0;; esac
             sleep 3
           done
@@ -416,13 +469,14 @@ jobs:
           src=$(printf '%s' "$tag" | sed -E 's/.* src="([^"]*)".*/\1/')
           origin=$(printf '%s' "$src" | sed -E 's#^(https://[^/]+).*#\1#')
           echo "statistics: $src, website $id"
+          to=(); if [ -n "$SERVER" ]; then to=(--resolve "$DOMAIN:443:$SERVER"); fi
           # The host caches a site's files and _headers for up to 60 s: retry past that.
           for try in $(seq 1 12); do
             problem=""
-            page=$(curl -fsS "https://$DOMAIN/" || true)
+            page=$(curl -fsS "${to[@]}" "https://$DOMAIN/" || true)
             grep -q "data-website-id=\"$id\"" <<<"$page" \
               || problem="https://$DOMAIN/ does not load the statistics script for $id"
-            csp=$(curl -fsSI "https://$DOMAIN/" | tr -d '\r' | grep -i '^content-security-policy:' || true)
+            csp=$(curl -fsSI "${to[@]}" "https://$DOMAIN/" | tr -d '\r' | grep -i '^content-security-policy:' || true)
             for d in script-src connect-src; do
               tr ';' '\n' <<<"$csp" | grep -i "^ *$d " | grep -qF "$origin" \
                 || problem="${problem:-the content security policy ($d) does not allow $origin}"

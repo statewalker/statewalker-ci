@@ -63,3 +63,13 @@ jobs:
           done
           grep -q 'class="sw-cell"' site/cells/index.html
           echo "the site has $(find site -name '*.html' | wc -l) pages"
+
+  # publish-site.yml relies on it: a matrix whose environment is empty runs, with no environment.
+  no-environment:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        environment: ${{ fromJSON((github.event_name == 'none' && vars.SITES_TARGETS) || '[""]') }}
+    environment: ${{ matrix.environment }}
+    steps:
+      - run: echo "runs without an environment"
