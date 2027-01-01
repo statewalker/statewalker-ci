@@ -59,6 +59,12 @@ on:
         description: The bucket. Leave it out, as `endpoint` (SITES_S3_BUCKET, then `sites`).
         type: string
         default: ""
+      check-host:
+        description: >-
+          The host asked whether the site answers, when it is not `domain`: a folder that many names
+          read (*.p.httpeers.net reads p.httpeers.net) may have no DNS record of its own.
+        type: string
+        default: ""
     secrets:
       # Not `required`: they may be in the GitHub environments SITES_TARGETS names.
       SITES_S3_ACCESS_KEY_ID:
@@ -82,6 +88,7 @@ jobs:
       cancel-in-progress: false
     env:
       ASKED: ${{ inputs.domain }}
+      ASKED_CHECK: ${{ inputs.check-host || inputs.domain }}
       SITE_PATH: ${{ inputs.path }}
       BUCKET: ${{ inputs.bucket || vars.SITES_S3_BUCKET || 'sites' }}
       DOMAINS: ${{ vars.SITES_DOMAINS }}
@@ -101,14 +108,21 @@ jobs:
         id: name
         run: |
           set -euo pipefail
-          domain=$(jq -rn --arg d "$ASKED" --argjson names "${DOMAINS:-{\}}" '
-            [$names | to_entries[] | select(.key as $k | $d == $k or ($d | endswith("." + $k)))]
-            | max_by(.key | length)
-            | if . then $d[:($d | length) - (.key | length)] + .value else $d end')
-          printf '%s' "$domain" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
-            || { echo "not a host name: $domain"; exit 1; }
+          here() {
+            local name
+            name=$(jq -rn --arg d "$1" --argjson names "${DOMAINS:-{\}}" '
+              [$names | to_entries[] | select(.key as $k | $d == $k or ($d | endswith("." + $k)))]
+              | max_by(.key | length)
+              | if . then $d[:($d | length) - (.key | length)] + .value else $d end')
+            printf '%s' "$name" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' \
+              || { echo "not a host name: $name" >&2; return 1; }
+            printf '%s' "$name"
+          }
+          domain=$(here "$ASKED")
+          check=$(here "$ASKED_CHECK")
           if [ "$domain" != "$ASKED" ]; then echo "$ASKED is $domain here (SITES_DOMAINS)"; fi
           echo "DOMAIN=$domain" >> "$GITHUB_ENV"
+          echo "CHECK_HOST=$check" >> "$GITHUB_ENV"
           echo "domain=$domain" >> "$GITHUB_OUTPUT"
 
       - name: Keys
@@ -191,11 +205,11 @@ jobs:
         if: ${{ !inputs.remove }}
         run: |
           # SITES_SERVER_ADDRESS: ask that server, whatever the DNS says (it may not name it yet).
-          to=(); if [ -n "$SERVER" ]; then to=(--resolve "$DOMAIN:443:$SERVER"); fi
+          to=(); if [ -n "$SERVER" ]; then to=(--resolve "$CHECK_HOST:443:$SERVER"); fi
           for _ in $(seq 1 10); do
-            code=$(curl -s "${to[@]}" -o /dev/null -w '%{http_code}' "https://$DOMAIN/" || true)
-            case "$code" in 2*|3*) echo "https://$DOMAIN/ -> HTTP $code"; exit 0;; esac
+            code=$(curl -s "${to[@]}" -o /dev/null -w '%{http_code}' "https://$CHECK_HOST/" || true)
+            case "$code" in 2*|3*) echo "https://$CHECK_HOST/ -> HTTP $code"; exit 0;; esac
             sleep 3
           done
-          echo "https://$DOMAIN/ answered HTTP ${code:-nothing}"
+          echo "https://$CHECK_HOST/ answered HTTP ${code:-nothing}"
           exit 1
