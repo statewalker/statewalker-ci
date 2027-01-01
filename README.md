@@ -280,7 +280,8 @@ jobs:
   requests from forks get no secrets, so they get no preview.
 - The job fails when `https://<domain>/` does not answer 2xx/3xx within 30 seconds after publishing:
   a site without an `index.html` at its root needs a `.site/config.json` that serves something
-  there.
+  there. `check-host` names another host to ask, for a folder that many names read and that has no
+  address of its own (`p.httpeers.net`, read by every `*.p.httpeers.net`).
 
 ## Where sites are published
 

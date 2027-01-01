@@ -47,6 +47,7 @@ function step(file, job, name, env) {
     code: res.status,
     out: res.stdout + res.stderr,
     output,
+    githubEnv: readFileSync(at("env"), "utf8"),
     calls: readFileSync(at("calls"), "utf8"),
   };
 }
@@ -55,6 +56,7 @@ for (const file of files) {
   const name = (ASKED, DOMAINS) =>
     step(file, "publish", "The site's name", {
       ASKED,
+      ASKED_CHECK: ASKED,
       DOMAINS: typeof DOMAINS === "object" ? JSON.stringify(DOMAINS) : (DOMAINS ?? ""),
     });
 
@@ -88,7 +90,7 @@ for (const file of files) {
 
   test(`${file}: the check asks the server SITES_SERVER_ADDRESS names, or follows the DNS`, () => {
     const check = (SERVER) =>
-      step(file, "publish", "Check the site answers", { DOMAIN: "a.example", SERVER });
+      step(file, "publish", "Check the site answers", { DOMAIN: "a.example", CHECK_HOST: "a.example", SERVER });
     assert.match(check("192.0.2.7").calls, /--resolve a\.example:443:192\.0\.2\.7 /);
     const dns = check("");
     assert.equal(dns.code, 0, dns.out);
@@ -160,4 +162,23 @@ test("site.yml: which environments a build goes to", () => {
   for (const bad of ["[]", "site-publish", '[""]', "{}"]) {
     assert.notEqual(target({ EVENT: "push", TARGETS: bad }).code, 0, bad);
   }
+});
+
+test("publish-site.yml: check-host is asked instead of a domain without an address, renamed as it is", () => {
+  const { jobs, on } = workflow("publish-site.yml");
+  assert.equal(on.workflow_call.inputs["check-host"].default, "");
+  assert.match(jobs.publish.env.ASKED_CHECK, /inputs\.check-host \|\| inputs\.domain/);
+  const named = step("publish-site.yml", "publish", "The site's name", {
+    ASKED: "p.httpeers.net",
+    ASKED_CHECK: "check.p.httpeers.net",
+    DOMAINS: '{"httpeers.net": "example.org"}',
+  });
+  assert.equal(named.output.domain, "p.example.org");
+  assert.match(named.githubEnv, /^CHECK_HOST=check\.p\.example\.org$/m);
+  const asked = step("publish-site.yml", "publish", "Check the site answers", {
+    DOMAIN: "p.example.org",
+    CHECK_HOST: "check.p.example.org",
+    SERVER: "",
+  });
+  assert.match(asked.calls, /https:\/\/check\.p\.example\.org\//);
 });
